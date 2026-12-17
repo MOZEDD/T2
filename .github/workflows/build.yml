@@ -1,31 +1,79 @@
 name: Build APK
+
 on:
   push:
     branches: [main]
   workflow_dispatch:
+
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - uses: actions/checkout@v4
-      - run: unzip -q Tunes-Android.zip
-      - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: '17' }
-      - uses: gradle/actions/setup-gradle@v4
-        with: { gradle-version: '8.9' }
-      - name: Build
+
+      - name: Extract ZIP and find Android project
         shell: bash
-        working-directory: TunesAndroid
+        run: |
+          set -e
+
+          ZIP_FILE=$(find . -maxdepth 1 -type f -iname "*.zip" | head -n 1)
+
+          if [ -z "$ZIP_FILE" ]; then
+            echo "ERROR: No ZIP file found!"
+            exit 1
+          fi
+
+          echo "Found archive: $ZIP_FILE"
+
+          mkdir extracted
+          unzip -q "$ZIP_FILE" -d extracted
+
+          PROJECT_DIR=$(find extracted -type f \
+            \( -name "settings.gradle" -o -name "settings.gradle.kts" \) \
+            -printf '%h\n' | head -n 1)
+
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "ERROR: Android Gradle project not found!"
+            exit 1
+          fi
+
+          echo "Project found: $PROJECT_DIR"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build APK
+        shell: bash
+        working-directory: ${{ env.PROJECT_DIR }}
         run: |
           set -o pipefail
-          gradle assembleDebug --no-daemon --console=plain 2>&1 | tee build.log
+
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew assembleRelease --no-daemon --console=plain 2>&1 | tee build.log
+          else
+            gradle assembleRelease --no-daemon --console=plain 2>&1 | tee build.log
+          fi
+
       - name: Show compile errors
         if: failure()
-        working-directory: TunesAndroid
+        working-directory: ${{ env.PROJECT_DIR }}
         run: |
-          grep -E "^e: " build.log | head -40
-      - uses: actions/upload-artifact@v4
+          if [ -f build.log ]; then
+            grep -E "^e: |FAILURE:|What went wrong:" build.log | head -60 || true
+          fi
+
+      - name: Find and upload APK
+        uses: actions/upload-artifact@v4
         with:
           name: Tunes-APK
-          path: TunesAndroid/app/build/outputs/apk/debug/app-debug.apk
-          
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
