@@ -5,6 +5,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -13,7 +16,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Extract ZIP and find Android project
+      - name: Extract ZIP and find project
         shell: bash
         run: |
           set -e
@@ -25,22 +28,22 @@ jobs:
             exit 1
           fi
 
-          echo "Found ZIP: $ZIP_FILE"
+          echo "Using ZIP: $ZIP_FILE"
 
           mkdir extracted
           unzip -q "$ZIP_FILE" -d extracted
 
           PROJECT_DIR=$(find extracted -type f \
-            \( -name "settings.gradle" -o -name "settings.gradle.kts" \) \
+            \( -name settings.gradle -o -name settings.gradle.kts \) \
             -printf '%h\n' | head -n 1)
 
           if [ -z "$PROJECT_DIR" ]; then
-            echo "ERROR: Android Gradle project not found!"
+            echo "ERROR: Gradle project not found!"
             exit 1
           fi
 
-          echo "Project directory: $PROJECT_DIR"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Project: $PROJECT_DIR"
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -53,36 +56,59 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build APK
+      - name: Build Release APK
         shell: bash
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           set -o pipefail
 
-          echo "Checking Gradle wrapper..."
-
           if [ -f "./gradlew" ] && [ -f "./gradle/wrapper/gradle-wrapper.jar" ]; then
-            echo "Using Gradle wrapper."
             chmod +x ./gradlew
             ./gradlew assembleRelease --no-daemon --console=plain 2>&1 | tee build.log
           else
-            echo "Wrapper missing. Using installed Gradle 8.9."
             gradle assembleRelease --no-daemon --console=plain 2>&1 | tee build.log
           fi
 
-      - name: Show compile errors
+      - name: Verify APK
+        shell: bash
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          set -e
+
+          APK="app/build/outputs/apk/release/app-release.apk"
+
+          if [ ! -f "$APK" ]; then
+            echo "ERROR: APK not found!"
+            exit 1
+          fi
+
+          echo "APK size:"
+          ls -lh "$APK"
+
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" \
+            -name apksigner -type f | sort -V | tail -n 1)
+
+          if [ -z "$APKSIGNER" ]; then
+            echo "ERROR: apksigner not found!"
+            exit 1
+          fi
+
+          "$APKSIGNER" verify --verbose --print-certs "$APK"
+
+          echo "APK signature verified successfully."
+
+      - name: Show errors
         if: failure()
         shell: bash
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           if [ -f build.log ]; then
-            grep -E "^e: |FAILURE:|What went wrong:|Execution failed" build.log | head -60 || true
-            echo "Full build log is available in the workflow output."
+            grep -E "^e: |FAILURE:|What went wrong:" build.log | head -60 || true
           fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: Tunes-APK
-          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/release/*.apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
