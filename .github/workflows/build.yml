@@ -10,7 +10,8 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
 
       - name: Extract ZIP and find Android project
         shell: bash
@@ -24,7 +25,7 @@ jobs:
             exit 1
           fi
 
-          echo "Found archive: $ZIP_FILE"
+          echo "Found ZIP: $ZIP_FILE"
 
           mkdir extracted
           unzip -q "$ZIP_FILE" -d extracted
@@ -38,15 +39,17 @@ jobs:
             exit 1
           fi
 
-          echo "Project found: $PROJECT_DIR"
+          echo "Project directory: $PROJECT_DIR"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-      - uses: actions/setup-java@v4
+      - name: Setup Java
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - uses: gradle/actions/setup-gradle@v4
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
@@ -56,22 +59,28 @@ jobs:
         run: |
           set -o pipefail
 
-          if [ -f "./gradlew" ]; then
+          echo "Checking Gradle wrapper..."
+
+          if [ -f "./gradlew" ] && [ -f "./gradle/wrapper/gradle-wrapper.jar" ]; then
+            echo "Using Gradle wrapper."
             chmod +x ./gradlew
             ./gradlew assembleRelease --no-daemon --console=plain 2>&1 | tee build.log
           else
+            echo "Wrapper missing. Using installed Gradle 8.9."
             gradle assembleRelease --no-daemon --console=plain 2>&1 | tee build.log
           fi
 
       - name: Show compile errors
         if: failure()
+        shell: bash
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           if [ -f build.log ]; then
-            grep -E "^e: |FAILURE:|What went wrong:" build.log | head -60 || true
+            grep -E "^e: |FAILURE:|What went wrong:|Execution failed" build.log | head -60 || true
+            echo "Full build log is available in the workflow output."
           fi
 
-      - name: Find and upload APK
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: Tunes-APK
